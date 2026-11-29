@@ -10,6 +10,7 @@ choice; see README.md for explicit differences and limitations.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from pathlib import Path
 
 import cv2
@@ -30,11 +31,22 @@ class HOGSettings:
     bins: int = 9
     pyramid_levels: int = 6
     pyramid_scale: float = 2**0.5
-    window_stride: int = 10  # 5 gives denser, slower search
+    image_upsample: float = 1.0
+    window_stride: int = 5  # Use 10 to recreate the original coarse baseline.
     score_threshold: float = 0.0  # raw LDA decision score, NOT probability
     nms_iou: float = 0.30
     max_detections: int = 100
     top_before_nms: int = 600
+
+    def __post_init__(self) -> None:
+        if self.pyramid_levels < 1:
+            raise ValueError("pyramid_levels must be positive")
+        if not math.isfinite(self.pyramid_scale) or self.pyramid_scale <= 1:
+            raise ValueError("pyramid_scale must be finite and greater than 1")
+        if not math.isfinite(self.image_upsample) or self.image_upsample < 1:
+            raise ValueError("image_upsample must be finite and at least 1")
+        if self.window_stride < 1:
+            raise ValueError("window_stride must be positive")
 
 
 def create_hog(settings: HOGSettings = HOGSettings()) -> cv2.HOGDescriptor:
@@ -189,13 +201,17 @@ def _sliding_features(
     img_height, img_width = image_bgr.shape[:2]
     window = settings.window
     for level in range(settings.pyramid_levels):
-        scale = settings.pyramid_scale**level
+        scale = settings.pyramid_scale**level / settings.image_upsample
         level_w = int(round(img_width / scale))
         level_h = int(round(img_height / scale))
         if min(level_w, level_h) < window:
             break
         scaled = (
-            image_bgr if level == 0 else cv2.resize(image_bgr, (level_w, level_h), interpolation=cv2.INTER_AREA)
+            image_bgr if (level_w, level_h) == (img_width, img_height)
+            else cv2.resize(
+                image_bgr, (level_w, level_h),
+                interpolation=cv2.INTER_LINEAR if scale < 1 else cv2.INTER_AREA,
+            )
         )
         # OpenCV computes every HOG window in C++ rather than a Python loop.
         features = hog.compute(scaled, winStride=(settings.window_stride, settings.window_stride))
@@ -209,6 +225,9 @@ def _sliding_features(
             raise RuntimeError(
                 f"Unexpected dense HOG layout: {matrix.shape[0]} windows vs {rows * columns} expected"
             )
+        # Use the actual rounded image dimensions when mapping boxes back.
+        scale_x = img_width / level_w
+        scale_y = img_height / level_h
         # The OpenCV HOG .compute order is row-major over windows.
         for start in range(0, len(matrix), 2048):
             stop = min(start + 2048, len(matrix))
@@ -217,10 +236,10 @@ def _sliding_features(
             ys = (indices // columns) * settings.window_stride
             boxes: list[BBox] = []
             for x, y in zip(xs, ys):
-                x1 = min(img_width - 1, int(round(x * scale)))
-                y1 = min(img_height - 1, int(round(y * scale)))
-                x2 = min(img_width, int(round((x + window) * scale)))
-                y2 = min(img_height, int(round((y + window) * scale)))
+                x1 = min(img_width - 1, int(round(x * scale_x)))
+                y1 = min(img_height - 1, int(round(y * scale_y)))
+                x2 = min(img_width, int(round((x + window) * scale_x)))
+                y2 = min(img_height, int(round((y + window) * scale_y)))
                 boxes.append((x1, y1, x2, y2))
             yield matrix[start:stop], boxes
 

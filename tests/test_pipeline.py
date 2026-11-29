@@ -64,6 +64,7 @@ def test_pipeline_writes_outputs_without_training_on_evaluation(
     }
     metrics = json.loads((output / "metrics.json").read_text())
     assert metrics["mode"] == "sliding"
+    assert metrics["hog"]["stride"] == 5
     assert metrics["evaluated_split"] == split
     assert metrics["official_gtsdb_scoring"] is False
     assert metrics["partial_debug_run"] is (split == "dev")

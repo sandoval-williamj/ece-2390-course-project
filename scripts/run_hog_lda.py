@@ -23,8 +23,14 @@ def parse_args() -> argparse.Namespace:
                         help="dev holds out the last 20%% of TRAIN; eval trains on all TRAIN")
     parser.add_argument("--hard-negative-rounds", type=int, default=0,
                         help="Full-image hard-negative mining rounds; 10 is paper-inspired but slow")
-    parser.add_argument("--stride", type=int, default=10,
-                        help="Window stride, in resized-image pixels; 5 is denser")
+    parser.add_argument("--stride", type=int, default=5,
+                        help="Window stride in resized-image pixels; default 5, original baseline 10")
+    parser.add_argument("--pyramid-scale", type=float, default=2**0.5,
+                        help="Ratio between adjacent pyramid levels; must exceed 1")
+    parser.add_argument("--pyramid-levels", type=int, default=6,
+                        help="Number of pyramid levels; increase for finer scale steps")
+    parser.add_argument("--image-upsample", type=float, default=1.0,
+                        help="Initial image enlargement; 2 searches windows as small as 15 pixels")
     parser.add_argument("--score-threshold", type=float, default=0.0,
                         help="Raw LDA decision score (0 is decision boundary; NOT probability)")
     parser.add_argument("--iou", type=float, nargs="+", default=[0.5, 0.6])
@@ -65,6 +71,9 @@ def main() -> int:
             raise DatasetError("Evaluation images contain no prohibitory-sign GT. Choose a larger split.")
         settings = HOGSettings(
             window_stride=args.stride,
+            pyramid_scale=args.pyramid_scale,
+            pyramid_levels=args.pyramid_levels,
+            image_upsample=args.image_upsample,
             score_threshold=args.score_threshold,
             nms_iou=args.nms_iou,
         )
@@ -108,9 +117,16 @@ def main() -> int:
         "ground_truth_count": len(ground_truth),
         "detection_count": len(detections),
         "hog": {
-            "window": 30, "cell": 5, "block_cells": 2,
-            "bins": 9, "pyramid_scales": [round((2**0.5)**i, 5) for i in range(6)],
-            "stride": args.stride,
+            "window": settings.window, "cell": settings.cell,
+            "block_cells": settings.block_cells, "bins": settings.bins,
+            "pyramid_scale": settings.pyramid_scale,
+            "pyramid_levels": settings.pyramid_levels,
+            "image_upsample": settings.image_upsample,
+            "pyramid_scales": [
+                round(settings.pyramid_scale**i / settings.image_upsample, 5)
+                for i in range(settings.pyramid_levels)
+            ],
+            "stride": settings.window_stride,
         },
         "score_definition": "raw binary LDA discriminant: higher means more sign-like, NOT calibrated probability",
         "score_threshold": args.score_threshold,

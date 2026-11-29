@@ -75,7 +75,7 @@ Optional mining searches only training images for high-scoring false windows
 and refits LDA after each round.
 
 Defaults: 30×30 windows; 5×5-pixel cells; 2×2-cell blocks; 9 unsigned orientation
-bins; 900 features; six pyramid levels separated by sqrt(2); 10-pixel stride
+bins; 900 features; six pyramid levels separated by sqrt(2); 5-pixel stride
 in each resized image. Raw LDA scores at or above zero are retained, then NMS
 uses IoU 0.30, a top-600 candidate pool, and at most 100 detections per image.
 LDA scores are ranking values, not calibrated probabilities.
@@ -98,9 +98,27 @@ These limits mark the result as a partial debug run. To mine hard negatives,
 start with `--hard-negative-rounds 1`; full-image mining is expensive. The paper
 describes ten training iterations; this flag counts additional mining/refit
 rounds after the initial fit, so record that convention when comparing runs.
-A denser scan uses `--stride 5`.
+The default stride is now 5; use `--stride 10` for the original coarse baseline.
 After fixing settings on development data, use `--split eval` with the
 annotated full release and a distinct output directory for the final run.
+
+To test denser coverage including smaller signs, use:
+
+```bash
+uv run python scripts/run_hog_lda.py \
+  --data-dir data/gtsdb --split dev \
+  --stride 5 --pyramid-scale 1.2 --pyramid-levels 15 --image-upsample 2 \
+  --output-dir outputs/hog_lda_coverage
+```
+
+This configuration searches nominal window side lengths of 15–193 pixels,
+compared with the default pyramid's 30–170 pixels. Upsampling uses linear interpolation;
+downsampling uses area interpolation. Boxes map back to the original image
+using the actual resized dimensions. More levels preserve the large-sign range
+when using a finer pyramid step. The denser search costs more time and memory;
+these flags do not change HOG descriptor geometry, LDA fitting, score cutoff, or NMS.
+The broader pyramid remains optional; stride 5 with the original pyramid gave
+better development AP than this upsampled configuration.
 
 Outputs: `hog_lda_model.npz`, `metrics.json`, `predictions.csv`,
 `sample_detection.png`, `precision_recall.png`, and `milestone_figure.png`.
@@ -121,6 +139,39 @@ it can therefore truncate the recall curve. Lowering it can recover lower-ranked
 true detections, but cannot fix a missing window or poor classifier ordering.
 NMS and candidate/detection caps also limit the predictions being evaluated.
 All metrics use conventional AP, not the official GTSDB matching procedure.
+
+## Window coverage experiment (November 29)
+
+Reducing stride from 10 to 5 with the original six-level sqrt(2) pyramid
+improved development AP, so stride 5 is now the default. The same fixed setting
+was then evaluated on the 300-image evaluation split:
+
+| Split | Stride | AP@0.50 | AP@0.60 | Recall@0.50 at score 0 |
+| --- | ---: | ---: | ---: | ---: |
+| Development (480 train / 120 dev) | 10 | 16.46% | 13.22% | 46.94% |
+| Development (480 train / 120 dev) | 5 | 39.47% | 33.38% | 81.63% |
+| Evaluation (600 train / 300 eval) | 10 | 23.05% | 15.43% | 58.39% |
+| Evaluation (600 train / 300 eval) | 5 | 51.00% | 43.47% | 91.30% |
+
+The saved LDA weights and bias match the baseline exactly on both splits.
+HOG geometry, training examples/seed, zero mining rounds, score cutoff, NMS,
+and detection caps were unchanged. The new box mapping uses actual resized
+dimensions to account for integer rounding. More candidates also increased
+false positives at score zero: 2,183 to 7,555 on evaluation at IoU 0.50.
+The improved ranked AP does not mean the score-zero operating point is precise.
+
+A broader configuration (stride 5, 2x upsampling, 15 levels at scale step 1.2)
+raised development recall to 93.88% but reduced AP to 11.33% / 8.06%.
+On evaluation it reached AP 21.42% / 18.98%, below the stride-only configuration.
+It remains an optional experiment, not the selected default.
+
+Baseline artifacts are under `outputs/hog_lda_reproduction_2026-11-29/`;
+coverage artifacts are under `outputs/window_coverage_2026-11-29/`.
+The selected runs are `stride_only_dev/` and `stride_only_eval/`, with metrics,
+models, predictions, figures, commands, logs, and model equality checks.
+The parent `comparison.json` contains all six measured runs and AP differences.
+The parent `source_snapshot/` preserves the exact experiment implementation
+before promoting stride 5 to the default. Output directories are ignored by Git.
 
 ## Milestone report
 
