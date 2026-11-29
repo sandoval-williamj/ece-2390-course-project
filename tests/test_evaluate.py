@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from roadsign.dataset import Annotation
-from roadsign.detector import Detection
+from roadsign.detection import Detection
 from roadsign.evaluate import (
     evaluate_detections,
     intersection_over_union,

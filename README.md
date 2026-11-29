@@ -1,41 +1,9 @@
 # ECE 2390 Road Sign Detection
 
-Classical computer-vision baselines for the University of Pittsburgh ECE 2390
-course project by William Sandoval Casas and John Ferguson.
-
-The November 13, 2026 milestone implements an HSV red-sign candidate detector
-and preliminary evaluation infrastructure for the German Traffic Sign Detection
-Benchmark (GTSDB). It does **not** implement HOG+LDA and does **not** claim to
-reproduce the published 70.33% result.
-
-## Current data status
-
-The repository intentionally does not contain GTSDB data. The local file
-`/Users/sandovalwilliamj/Downloads/TestIJCNN2013.zip` was inspected on November
-5, 2026. It contains the official 300 test images (`00000.ppm` through
-`00299.ppm`) and `ReadMe.txt`, but no ground-truth file. The test archive alone
-can support inference, but it cannot support precision, recall, or AP.
-
-For the milestone, obtain the original training package with its `gt.txt` and
-place or extract its contents under:
-
-```text
-data/gtsdb/
-├── 00000.ppm
-├── ...
-├── 00599.ppm
-└── gt.txt
-```
-
-Nested extraction directories are also accepted. Do not alter the original
-images or annotations. Do not mix the test ZIP into this directory: its names
-restart at `00000.ppm` and collide with the training names. The loader refuses
-duplicate filenames.
-
-If released evaluation annotations later become available, add an explicit
-layout adapter before treating the separate test archive as the `eval` split.
-Until then, use the deterministic `dev` subset and label its results as
-development results.
+HOG + Linear Discriminant Analysis (LDA) prohibitory road-sign detection on
+GTSDB, by William Sandoval Casas and John Ferguson, University of Pittsburgh.
+The project uses one full-image sliding-window pipeline. Color segmentation
+is no longer part of training, detection, or hard-negative mining.
 
 ## Setup
 
@@ -46,118 +14,168 @@ uv sync
 uv run pytest
 ```
 
-The lockfile fixes the resolved environment. Runtime dependencies are NumPy,
-OpenCV (headless), and Matplotlib; pytest is the only development dependency.
+Runtime dependencies are NumPy, OpenCV (headless), Matplotlib, and scikit-learn;
+pytest is the development dependency. `uv.lock` fixes the resolved environment.
+OpenCV is constrained to version 4 because the tested OpenCV 5 package lacks
+`cv2.HOGDescriptor`.
 
-## Dataset inspection
+## Dataset and splits
 
-```bash
-uv run python scripts/inspect_dataset.py \
-    --data-dir data/gtsdb \
-    --split train \
-    --save-example outputs/ground_truth.png
-```
-
-The loader validates image references and boxes, reports class frequencies, and
-converts the annotation file's inclusive right/bottom coordinates to internal
-half-open boxes `(x1, y1, x2, y2)`.
-
-GTSDB's corrected prohibitory grouping is:
+Download GTSDB from the [authors' distribution page](https://github.com/houbensebastian/GermanTrafficSignBenchmarks#GTSDB--german-traffic-sign-detection-benchmark).
+Images and annotations are local inputs and are ignored by Git. The loader
+searches for `gt.txt` under `--data-dir` and reads the images next to that file:
 
 ```text
-0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 15, 16
+data/gtsdb/
+├── gt.txt
+├── 00000.ppm
+├── ...
+└── 00599.ppm
 ```
 
-The mapping comes from the [maintained German Traffic Sign Benchmarks repository
-published by GTSDB author Sebastian Houben](https://github.com/houbensebastian/GermanTrafficSignBenchmarks#sign-categories).
+A nested directory containing both images and annotations also works. Keep
+original images and annotations intact. For the full 900-image release, the
+loader treats `00000.ppm`–`00599.ppm` as training and
+`00600.ppm`–`00899.ppm` as evaluation. A separately distributed test archive may
+restart filenames at zero; do not mix it into this layout or infer its split
+from those filenames without an explicit adapter.
 
-## Run the baseline
+- `--split dev` (default): train on the first 80% of available original training
+  images in filename order and evaluate on the last 20%. With all 600 training
+  images this is 480 training images and 120 development images (`00480`–`00599`).
+- `--split eval`: train on all available original training images and evaluate
+  on the original evaluation images. The full release gives 600/300. This
+  requires annotations referencing the evaluation images; missing evaluation
+  annotations cause an error rather than an AP result.
 
-When only the annotated training package is available, evaluate the final 20%
-of its images in filename order. On the complete training set this is images
-`00480.ppm` through `00599.ppm`:
+Choose parameters on development data, then freeze them before evaluating the
+300-image set. The development split is defined before any debug image limits,
+and evaluation images are excluded from all learning and mining.
 
 ```bash
-uv run python scripts/run_baseline.py \
-    --data-dir data/gtsdb \
-    --split dev \
-    --iou 0.5 0.6 \
-    --save-all-detections \
-    --output-dir outputs
+uv run python scripts/inspect_dataset.py --data-dir data/gtsdb --split dev
 ```
 
-The command creates:
+The loader converts inclusive annotation coordinates to half-open internal
+boxes `(x1, y1, x2, y2)`. The [corrected prohibitory class IDs](https://github.com/houbensebastian/GermanTrafficSignBenchmarks#sign-categories)
+are `0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 15, 16`.
 
-```text
-outputs/
-├── predictions.csv
-├── metrics.json
-├── sample_detection.png
-├── sample_detections/       # present with --save-all-detections
-├── precision_recall.png
-└── milestone_figure.png
-```
+## Method and code
 
-The detector converts BGR to HSV, thresholds two red hue ranges, performs a
-3-by-3 morphological opening and closing, extracts external contours, and
-filters boxes by size and aspect ratio. A detection's confidence is the
-fraction of red-mask pixels inside its box. This is a heuristic ranking score,
-not a calibrated probability. Ground truth is never passed to the detector.
+- `src/roadsign/hog_lda.py`: HOG extraction, shrinkage LDA, sliding windows,
+  nonmaximum suppression (NMS), and optional hard-negative mining.
+- `scripts/run_hog_lda.py`: the single training/evaluation command.
+- `src/roadsign/detection.py`: shared prediction type and CSV export. Dataset
+  loading, evaluation, and plotting remain separate reusable modules.
 
-The default operating threshold reported in `metrics.json` is confidence 0.10.
-It affects the documented precision/recall operating point and displayed sample
-boxes, not the AP ranking.
+Training positives are annotated prohibitory crops. Initial negatives are
+other sign classes and randomly sampled backgrounds with target IoU below
+0.10; an equal number of negatives and positives is sampled with a fixed seed.
+Optional mining searches only training images for high-scoring false windows
+and refits LDA after each round.
 
-## Evaluation convention
+Defaults: 30×30 windows; 5×5-pixel cells; 2×2-cell blocks; 9 unsigned orientation
+bins; 900 features; six pyramid levels separated by sqrt(2); 10-pixel stride
+in each resized image. Raw LDA scores at or above zero are retained, then NMS
+uses IoU 0.30, a top-600 candidate pool, and at most 100 detections per image.
+LDA scores are ranking values, not calibrated probabilities.
 
-Predictions are sorted by decreasing confidence and greedily matched one-to-one
-to unmatched target boxes in the same image. IoU uses half-open coordinates.
-Equal-confidence predictions are accumulated into one precision-recall point.
+This is an independent implementation inspired by [Houben et al. (2013)](https://doi.org/10.1109/IJCNN.2013.6706807),
+not the authors' code. OpenCV HOG, shrinkage LDA, stride, NMS, and the default
+zero mining rounds can differ from the published implementation. No numerical
+reproduction of its 70.33% prohibitory result is claimed.
 
-AP is the all-points interpolated area under the precision-recall envelope,
-equivalent to the post-2010 PASCAL VOC convention. `--iou` accepts any threshold
-from zero to one; the milestone reports 0.50 and 0.60.
-
-These are conventional AP calculations. They are not automatically equivalent
-to the official GTSDB evaluation procedure described by [Houben et al.
-(2013)](https://doi.org/10.1109/IJCNN.2013.6706807). Every metrics file is
-labeled accordingly.
-
-## Tests
+## Run HOG+LDA
 
 ```bash
-uv run pytest
+uv run python scripts/run_hog_lda.py \
+  --data-dir data/gtsdb --split dev \
+  --output-dir outputs/hog_lda --save-all-detections
 ```
 
-Tests cover annotation validation, target filtering, split selection, both red
-hue bands, candidate filtering, confidence ranking, IoU, empty predictions,
-incorrect boxes, duplicate detections, negative images, multiple signs, tied
-scores, AP, configurable IoU thresholds, and the five-file end-to-end output.
-The integration test uses a synthetic image with a known result; it is not a
-reported project experiment.
+For a quick pipeline check, add `--max-train-images 50 --limit-eval 10`.
+These limits mark the result as a partial debug run. To mine hard negatives,
+start with `--hard-negative-rounds 1`; full-image mining is expensive. The paper
+describes ten training iterations; this flag counts additional mining/refit
+rounds after the initial fit, so record that convention when comparing runs.
+A denser scan uses `--stride 5`.
+After fixing settings on development data, use `--split eval` with the
+annotated full release and a distinct output directory for the final run.
+
+Outputs: `hog_lda_model.npz`, `metrics.json`, `predictions.csv`,
+`sample_detection.png`, `precision_recall.png`, and `milestone_figure.png`.
+`--save-all-detections` also writes `sample_detections/`. Metrics record the
+split, training/evaluation filename ranges, counts, settings, mining rounds,
+and AP/operating precision/recall at IoU 0.50 and 0.60 by default.
+
+## Evaluation
+
+Predictions are ranked by score and greedily matched one-to-one to unmatched
+target boxes in the same image. Tied scores form one precision–recall point.
+AP is the all-points interpolated area under the precision–recall envelope.
+`--iou` selects the box matching thresholds; it is separate from the LDA
+`--score-threshold` used to retain predictions.
+
+The default score cutoff of zero filters windows **before AP is computed**;
+it can therefore truncate the recall curve. Lowering it can recover lower-ranked
+true detections, but cannot fix a missing window or poor classifier ordering.
+NMS and candidate/detection caps also limit the predictions being evaluated.
+All metrics use conventional AP, not the official GTSDB matching procedure.
 
 ## Milestone report
 
-`reports/milestone.tex` contains clearly marked result placeholders. Run the
-real development experiment first, transfer the values from
-`outputs/metrics.json`, and then compile from the `reports` directory:
+`reports/milestone.tex` contains the supplied November 13 progress report:
+reported AP 0.408 at IoU 0.50 and 0.60 and recall approximately 0.41 on a
+reported 300-image evaluation. These are teammate-reported historical results,
+not results regenerated by this consolidation.
+
+The caption names `00480.ppm`, which belongs to TRAIN under the current loader,
+while the report describes evaluation on 300 images. Verify the original run's
+split, image naming, and figure before using it as an evaluation-set example.
+Identical AP at two IoUs alone does not establish the cause of missed detections.
+
+Place the **original matching HOG+LDA figure** at
+`reports/milestone_figure.png`, then compile:
 
 ```bash
 cd reports
-pdflatex milestone.tex
+pdflatex -halt-on-error milestone.tex
+pdflatex -halt-on-error milestone.tex
 ```
 
-## Limitations and next steps
+Without that figure, the report displays an explicit missing-figure notice.
+Existing files directly under `outputs/` are from an older color-detector run
+and are preserved as local history; they do not substantiate the 0.408 result
+and are not automatically included in this report. New runs go to
+`outputs/hog_lda/` by default. Retrain models after this pipeline change.
 
-- Acquire the 600-image training archive and verified `gt.txt`, then run and
-  inspect the development experiment.
-- Tune HSV/morphology parameters only on training/development data and record
-  all changes.
-- Acquire released evaluation annotations or implement the official benchmark
-  submission/scoring format before claiming evaluation-set results.
-- Document common HSV failure modes: red background clutter, faded signs,
-  shadows, occlusion, and merged contours.
-- After the milestone, reproduce HOG+LDA and the official GTSDB scoring protocol
-  before comparing with the paper's 70.33% prohibitory-sign baseline.
+## Experiments to improve AP
 
+These are hypotheses to test, not measured improvements. First record a
+repeatable development baseline. Change one factor at a time and track
+AP@0.50, AP@0.60, maximum recall, false positives per image, and runtime.
+Reserve the 300-image evaluation set for the final comparison.
 
+| Priority | Experiment | Reason and measurement |
+| --- | --- | --- |
+| 1 | Diagnose missed ground truth by sign size and pipeline stage. | Measure best window IoU before scoring, recall after score filtering, and recall after NMS. This separates coverage, classification, and suppression failures. |
+| 2 | Reduce stride from 10 to 5; test finer scale steps and an upsampled image level separately. | Current windows span nominal side lengths of about 30–170 pixels. A centered 30×30 box around a 16×16 sign has IoU at most 0.284. Smaller signs need smaller effective windows; coarse location and scale grids can also miss larger signs. Finer scale steps must retain the original size range by adding levels. |
+| 3 | Lower the retained-score cutoff below zero. | Sweep cutoffs based on training/development score ranges, retaining a sufficiently complete ranked list. Measure how much recall was discarded; changing a display threshold alone does not improve AP. |
+| 4 | Try 0, 1, 3, then 10 hard-negative rounds. | The published HOG+LDA baseline uses iterative mining. Inspect whether repeated false positives are reduced without sacrificing recall. Mine only training images. |
+| 5 | Check crop-versus-dense feature consistency; augment training crops. | Training and mined crops currently resize independently, while detection computes HOG on the pyramid image. Audit border context/resampling, then try small translations, scale/context jitter, mild blur, and brightness changes. Avoid mirrored digit signs. |
+| 6 | Compare no equalization, gamma correction, and CLAHE. | Apply each preprocessing choice consistently to training, mining, and detection, and retrain. Check dim/low-contrast signs separately; contrast enhancement can also amplify background texture. |
+| 7 | Tune NMS and candidate caps. | Compare NMS IoU 0.30/0.40/0.50 and larger caps; count true signs lost to suppression or truncation. |
+| 8 | Tune LDA regularization and negative sampling. | Compare automatic shrinkage with fixed shrinkage values and balanced versus larger negative sets. Judge ranked AP as well as recall at the chosen score cutoff. |
+
+Recommended order: coverage diagnosis → stride/scale coverage → score cutoff →
+mining → illumination and augmentation. [Dalal and Triggs (2005)](https://sites.cc.gatech.edu/classes/AY2016/cs4476_fall/proj5/papers/dalal_triggs_cvpr_2005.pdf)
+found block normalization important and only modest benefits from gamma/color
+normalization in pedestrian experiments; equalization is worth testing here,
+but is not an established cure for the reported recall limit.
+
+## Tests
+
+`uv run pytest` covers dataset validation and splits, HOG dimensions and LDA
+scoring/model serialization, dense window geometry, hard-negative mining,
+NMS, AP matching, direct/module CLI invocation, and synthetic end-to-end
+artifacts. Synthetic checks are not GTSDB performance measurements.

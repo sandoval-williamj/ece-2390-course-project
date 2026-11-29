@@ -14,7 +14,7 @@ from matplotlib.axes import Axes  # noqa: E402
 from matplotlib.patches import Patch, Rectangle  # noqa: E402
 
 from roadsign.dataset import Annotation
-from roadsign.detector import Detection
+from roadsign.detection import Detection
 from roadsign.evaluate import EvaluationResult
 
 

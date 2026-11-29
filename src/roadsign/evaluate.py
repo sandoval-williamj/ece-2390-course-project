@@ -7,7 +7,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from roadsign.dataset import Annotation, BBox, group_annotations
-from roadsign.detector import Detection
+from roadsign.detection import Detection
 
 
 @dataclass(frozen=True)
