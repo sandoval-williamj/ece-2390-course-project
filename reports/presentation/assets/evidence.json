@@ -1,0 +1,27 @@
+{
+  "success_image": "00839.ppm",
+  "success_prediction": [
+    1237,
+    346,
+    1279,
+    389
+  ],
+  "success_score": 174.1755128,
+  "false_positive_image": "00888.ppm",
+  "false_positive_prediction": [
+    620,
+    200,
+    650,
+    230
+  ],
+  "false_positive_score": 124.8703542,
+  "failure_image": "00720.ppm",
+  "failure_box": [
+    737,
+    429,
+    757,
+    449
+  ],
+  "failure_best_retained_iou": 0.0,
+  "failure_max_possible_iou": 0.4444444444444444
+}

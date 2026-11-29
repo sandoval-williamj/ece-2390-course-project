@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 import json
 import sys
+import subprocess
 from pathlib import Path
 
 import cv2
@@ -15,8 +16,12 @@ import scripts.run_hog_lda as runner
 
 
 @pytest.mark.parametrize("split", ["dev", "eval"])
+@pytest.mark.parametrize("representation_args, dimension", [
+    ([], 900), (["--hog-bins", "6"], 600),
+    (["--hog-block-cells", "3"], 1296), (["--hog-signed"], 900),
+])
 def test_pipeline_writes_outputs_without_training_on_evaluation(
-    tmp_path: Path, monkeypatch, split: str,
+    tmp_path: Path, monkeypatch, split: str, representation_args: list[str], dimension: int,
 ) -> None:
     indices = list(range(10)) + ([600, 601] if split == "eval" else [])
     positive_indices = {0, 1, 2, 3, 5, 8, 9, 600, 601}
@@ -32,8 +37,10 @@ def test_pipeline_writes_outputs_without_training_on_evaluation(
 
     training_seen = []
     mining_seen = []
+    augmentation_seen = []
     original_train = runner.train_hog_lda
     original_mine = hog_lda.mine_hard_negatives
+    original_augment = hog_lda._augment_training_samples
 
     def capture_training(records, **kwargs):
         training_seen.extend(r.filename for r in records)
@@ -43,8 +50,13 @@ def test_pipeline_writes_outputs_without_training_on_evaluation(
         mining_seen.extend(r.filename for r in records)
         return original_mine(records, *args, **kwargs)
 
+    def capture_augmentation(positives, negatives, *args, **kwargs):
+        augmentation_seen.extend(record.filename for record, _ in positives + negatives)
+        return original_augment(positives, negatives, *args, **kwargs)
+
     monkeypatch.setattr(runner, "train_hog_lda", capture_training)
     monkeypatch.setattr(hog_lda, "mine_hard_negatives", capture_mining)
+    monkeypatch.setattr(hog_lda, "_augment_training_samples", capture_augmentation)
     output = tmp_path / "out"
     argv = [
         "run_hog_lda.py", "--data-dir", str(tmp_path),
@@ -52,8 +64,9 @@ def test_pipeline_writes_outputs_without_training_on_evaluation(
         "--score-threshold", "-100000", "--save-all-detections",
         "--hard-negative-rounds", "1",
     ]
+    argv.extend(representation_args)
     if split == "dev":
-        argv.extend(["--max-train-images", "7"])
+        argv.extend(["--max-train-images", "7", "--augment-copies", "1", "--clahe", "--gradient-sigma", "0.5"])
     monkeypatch.setattr(sys, "argv", argv)
     assert runner.main() == 0
 
@@ -65,6 +78,16 @@ def test_pipeline_writes_outputs_without_training_on_evaluation(
     metrics = json.loads((output / "metrics.json").read_text())
     assert metrics["mode"] == "sliding"
     assert metrics["hog"]["stride"] == 5
+    assert metrics["hog"]["descriptor_size"] == dimension
+    assert metrics["training"]["hog_descriptor_size"] == dimension
+    assert metrics["hog"]["block_weight_sigma"] == 2.5
+    with np.load(output / "hog_lda_model.npz") as model:
+        assert model["weights"].size == dimension
+    assert metrics["hog"]["gradient_sigma"] == (0.5 if split == "dev" else 0.0)
+    assert metrics["training"]["gradient_sigma"] == metrics["hog"]["gradient_sigma"]
+    assert metrics["preprocessing"]["clahe"]["enabled"] is (split == "dev")
+    assert metrics["training"]["contrast_normalization"] == metrics["preprocessing"]["clahe"]
+    assert metrics["preprocessing"]["method"] == ("clahe_lab_lightness" if split == "dev" else "none")
     assert metrics["evaluated_split"] == split
     assert metrics["official_gtsdb_scoring"] is False
     assert metrics["partial_debug_run"] is (split == "dev")
@@ -78,6 +101,10 @@ def test_pipeline_writes_outputs_without_training_on_evaluation(
     assert training_seen == expected_training
     assert mining_seen == expected_training
     assert not set(training_seen) & expected_evaluation
+    assert set(augmentation_seen) <= set(expected_training)
+    assert not set(augmentation_seen) & expected_evaluation
+    assert metrics["training"]["augmentation"]["copies"] == (1 if split == "dev" else 0)
+    assert bool(augmentation_seen) is (split == "dev")
     assert metrics["training_last_image"] == expected_training[-1]
     assert metrics["evaluation_first_image"] == min(expected_evaluation)
     assert {p.stem + ".ppm" for p in (output / "sample_detections").iterdir()} == expected_evaluation
@@ -100,3 +127,28 @@ def test_eval_requires_evaluation_annotations(tmp_path: Path, monkeypatch, capsy
     assert runner.main() == 2
     assert "no evaluation-image annotations" in capsys.readouterr().err
     assert not (tmp_path / "out").exists()
+
+
+def test_clipping_cli_runs_each_model_in_a_fresh_process(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[1]
+    rows = []
+    for index in range(5):
+        image = np.random.default_rng(index).integers(0, 30, (60, 70, 3), dtype=np.uint8)
+        cv2.circle(image, (30, 30), 12, (220, 220, 220), 3)
+        assert cv2.imwrite(str(tmp_path / f"{index:05d}.ppm"), image)
+        rows.append(f"{index:05d}.ppm;15;15;44;44;1")
+    (tmp_path / "gt.txt").write_text("\n".join(rows) + "\n", encoding="utf-8")
+    weights = []
+    for threshold in [0.1, 0.2, 0.3]:
+        output = tmp_path / str(threshold)
+        result = subprocess.run([
+            sys.executable, "scripts/run_hog_lda.py", "--data-dir", str(tmp_path),
+            "--output-dir", str(output), "--hog-l2-hys-threshold", str(threshold),
+        ], cwd=root, capture_output=True, text=True)
+        assert result.returncode == 0, result.stdout + result.stderr
+        metrics = json.loads((output / "metrics.json").read_text())
+        assert metrics["hog"]["l2_hys_threshold"] == threshold
+        with np.load(output / "hog_lda_model.npz") as model:
+            weights.append(model["weights"].copy())
+    assert not np.array_equal(weights[0], weights[1])
+    assert not np.array_equal(weights[1], weights[2])
