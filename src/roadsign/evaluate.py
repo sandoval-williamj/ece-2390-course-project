@@ -1,13 +1,26 @@
 from __future__ import annotations
-
+import csv
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Iterable
-
 import numpy as np
 from numpy.typing import NDArray
+from roadsign.dataset import Annotation, BBox
 
-from roadsign.dataset import Annotation, BBox, group_annotations
-from roadsign.detection import Detection
+
+@dataclass(frozen=True)
+class Detection:
+    filename: str
+    bbox: BBox
+    confidence: float
+
+
+def write_predictions(path: Path, detections: list[Detection]) -> None:
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["filename", "x1", "y1", "x2", "y2", "confidence"])
+        for detection in detections:
+            writer.writerow([detection.filename, *detection.bbox, f"{detection.confidence:.8f}",])
 
 
 @dataclass(frozen=True)
@@ -30,16 +43,15 @@ class EvaluationResult:
 
 
 def intersection_over_union(box_a: BBox, box_b: BBox) -> float:
-    left = max(box_a[0], box_b[0])
-    top = max(box_a[1], box_b[1])
-    right = min(box_a[2], box_b[2])
-    bottom = min(box_a[3], box_b[3])
-
-    intersection = max(0, right - left) * max(0, bottom - top)
-    area_a = max(0, box_a[2] - box_a[0]) * max(0, box_a[3] - box_a[1])
-    area_b = max(0, box_b[2] - box_b[0]) * max(0, box_b[3] - box_b[1])
-    union = area_a + area_b - intersection
-    return intersection / union if union else 0.0
+    left = max(box_a[0],box_b[0])
+    top = max(box_a[1],box_b[1])
+    right = min(box_a[2],box_b[2])
+    bottom = min(box_a[3],box_b[3])
+    intersection = max(0,right-left)*max(0,bottom-top)
+    area_a = max(0,box_a[2]-box_a[0])*max(0,box_a[3]-box_a[1])
+    area_b = max(0,box_b[2]-box_b[0])*max(0,box_b[3]-box_b[1])
+    union = area_a+area_b-intersection
+    return intersection/union if union else 0.0
 
 
 def match_detections(
@@ -47,22 +59,13 @@ def match_detections(
     ground_truth: Iterable[Annotation],
     iou_threshold: float,
 ) -> MatchResult:
-    if not 0.0 <= iou_threshold <= 1.0:
-        raise ValueError("IoU threshold must be between 0 and 1")
-
-    ranked = tuple(
-        sorted(
-            detections,
-            key=lambda item: (-item.confidence, item.filename, item.bbox),
-        )
-    )
-    ground_truth_by_image = group_annotations(ground_truth)
-    matched: dict[str, set[int]] = {
-        filename: set() for filename in ground_truth_by_image
-    }
+    ranked = tuple(sorted(detections,key=lambda item: (-item.confidence, item.filename, item.bbox),))
+    ground_truth_by_image = {}
+    for annotation in ground_truth:
+        ground_truth_by_image.setdefault(annotation.filename, []).append(annotation)
+    matched: dict[str, set[int]] = {filename: set() for filename in ground_truth_by_image}
     true_positive = np.zeros(len(ranked), dtype=np.int64)
     false_positive = np.zeros(len(ranked), dtype=np.int64)
-
     for detection_index, detection in enumerate(ranked):
         candidates = ground_truth_by_image.get(detection.filename, [])
         available = [
@@ -73,25 +76,16 @@ def match_detections(
         if not available:
             false_positive[detection_index] = 1
             continue
-
-        best_index, best_annotation = max(
-            available,
-            key=lambda item: intersection_over_union(
-                detection.bbox, item[1].bbox
-            ),
-        )
+        best_index, best_annotation = max(available,key=lambda item: intersection_over_union(detection.bbox, item[1].bbox),)
         overlap = intersection_over_union(detection.bbox, best_annotation.bbox)
         if overlap >= iou_threshold:
             true_positive[detection_index] = 1
             matched.setdefault(detection.filename, set()).add(best_index)
         else:
             false_positive[detection_index] = 1
-
     return MatchResult(
         detections=ranked,
-        confidence=np.asarray(
-            [detection.confidence for detection in ranked], dtype=np.float64
-        ),
+        confidence=np.asarray([detection.confidence for detection in ranked], dtype=np.float64),
         true_positive=true_positive,
         false_positive=false_positive,
     )
@@ -103,12 +97,9 @@ def precision_recall_curve(
     if not matches.detections:
         empty = np.asarray([], dtype=np.float64)
         return empty, empty, empty
-
     cumulative_tp = np.cumsum(matches.true_positive)
     cumulative_fp = np.cumsum(matches.false_positive)
-    group_ends = np.flatnonzero(
-        np.r_[matches.confidence[:-1] != matches.confidence[1:], True]
-    )
+    group_ends = np.flatnonzero(np.r_[matches.confidence[:-1] != matches.confidence[1:], True])
     tp = cumulative_tp[group_ends]
     fp = cumulative_fp[group_ends]
     precision = tp / np.maximum(tp + fp, 1)
@@ -116,7 +107,7 @@ def precision_recall_curve(
         recall = tp / ground_truth_count
     else:
         recall = np.zeros_like(precision, dtype=np.float64)
-    return precision.astype(float), recall.astype(float), matches.confidence[group_ends]
+    return precision.astype(float),recall.astype(float),matches.confidence[group_ends]
 
 
 def average_precision(
@@ -124,17 +115,13 @@ def average_precision(
     recall: NDArray[np.float64],
     ground_truth_count: int,
 ) -> float:
-    if ground_truth_count == 0 or precision.size == 0:
+    if ground_truth_count==0 or precision.size==0:
         return 0.0
-
     recall_points = np.concatenate(([0.0], recall, [1.0]))
     precision_points = np.concatenate(([0.0], precision, [0.0]))
     precision_points = np.maximum.accumulate(precision_points[::-1])[::-1]
     changes = np.flatnonzero(recall_points[1:] != recall_points[:-1])
-    area = np.sum(
-        (recall_points[changes + 1] - recall_points[changes])
-        * precision_points[changes + 1]
-    )
+    area = np.sum((recall_points[changes + 1] - recall_points[changes]) * precision_points[changes + 1])
     return float(area)
 
 
@@ -178,4 +165,3 @@ def metrics_at_confidence(
         "precision": precision,
         "recall": recall,
     }
-
